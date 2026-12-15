@@ -21,11 +21,10 @@ project_dir="/scr1/users/dirksa/projects/mucorales"
 seqs_dir="$project_dir/seqs"
 busco_dir="$seqs_dir/busco"
 phylo_dir="$project_dir/phylo"
-out_dir="$phylo_dir/run_20260713"
-busco_select="$out_dir/buscos"
-data_dir="$project_dir/phylo"
+busco_select="$phylo_dir/buscos"
+data_dir="$project_dir/data"
 list="$data_dir/summary.txt"
-mkdir -p "$busco_select" && cd "$out_dir"
+mkdir -p "$busco_select" && cd "$phylo_dir"
 
 # Do all NCBI reference genomes have a corresponding non-reference genome? 
 
@@ -99,8 +98,8 @@ function file_ends_with_newline() {
 if ! file_ends_with_newline "$list"; then
     echo "" >> "$list"
 fi
-tac "$list" | sed '/[^[:space:]]/,$!d' | tac > "$out_dir/tmp.txt"
-mv "$out_dir/tmp.txt" "$list" 
+tac "$list" | sed '/[^[:space:]]/,$!d' | tac > "$data_dir/tmp.txt"
+mv "$data_dir/tmp.txt" "$list" 
 
 # Get final subset of BUSCOs to analyze
 #   NCBI GCA non-ref genomes, BUSCO single-copy > 80% (241/271, including three outgroup taxa)
@@ -126,11 +125,11 @@ done < "$list"
 # Analyzed 278 genomes in July. As of December 14, 2026: 261 high-quality NCBI genomes and 38 high-quality CHOP genomes. 
 
 # Run count script
-count_buscos.py -i "$busco_select" > "$out_dir/count.log"
+count_buscos.py -i "$busco_select" > "$phylo_dir/count.log"
 
 # Determine number of BUSCOs at each cutoff
 #   Exclude a row that was unwantedly added
-echo -e "cutoff\tcount" > "$out_dir/cutoff.log"
+echo -e "cutoff\tcount" > "$phylo_dir/cutoff.log"
 for cutoff in {1..100}
 do
     awk -v cutoff="$cutoff" '
@@ -140,45 +139,45 @@ do
         END {
             print cutoff "\t" count + 0
         }
-    ' "$out_dir/count.log" >> "$out_dir/cutoff.log"
+    ' "$phylo_dir/count.log" >> "$phylo_dir/cutoff.log"
 done
 
 # Taxon inclusion threshold values (number of taxa/genomes):
 #   33% (2919)
-#   50% (2917)
 #   75% (2606)
 #   90% (2421)
 #   95% (1952)
 #   98% (1151)
 #   99% (357)
+#   100% (0)
 
 # Align and trim the BUSCOs
 #   This python script is important because it ensures that the selected BUSCOs are single-copy.
 #   The output dir cannot exist already
 #   33% will align and trim all BUSCOs with TrimAl (automated1 strategy, which combines gappy out and strict)
-prep_buscos.py  -i "$busco_select" -o "$out_dir/alignments" -psc 33 -t "$threads" --supermatrix_only
+prep_buscos.py  -i "$busco_select" -o "$phylo_dir/alignments" -psc 33 -t "$threads" --supermatrix_only
 
 # Move files
-mv "$out_dir/alignments/supermatrix/sequences" "$out_dir/alignments/seqs"
-mv "$out_dir/alignments/supermatrix/alignments" "$out_dir/alignments/aln"
-mv "$out_dir/alignments/supermatrix/trimmed_alignments" "$out_dir/alignments/aln_trimal"
-rm -r "$out_dir/alignments/supermatrix"
+mv "$phylo_dir/alignments/supermatrix/sequences" "$phylo_dir/alignments/seqs"
+mv "$phylo_dir/alignments/supermatrix/alignments" "$phylo_dir/alignments/aln"
+mv "$phylo_dir/alignments/supermatrix/trimmed_alignments" "$phylo_dir/alignments/aln_trimal"
+rm -r "$phylo_dir/alignments/supermatrix"
 
 # Trim with ClipKIT
 #   The default trimming method is -m gappy (removes gappy sites)
 #   Just removes gappy sites? That's not even parsimony focused then... 
 conda deactivate
 conda activate clipkit_env
-aln_dir="$out_dir/alignments/aln"
+aln_dir="$phylo_dir/alignments/aln"
 # gappy out (default)
-clipkit_dir="$out_dir/alignments/aln_clipkit"
+clipkit_dir="$phylo_dir/alignments/aln_clipkit"
 mkdir -p "$clipkit_dir" && cd "$clipkit_dir"
 ls "$aln_dir/"*".aln" | while read -r input
 do
     clipkit "$input" -o "$clipkit_dir/$(basename "$input" .aln).clipkit.aln"
 done
 # kpi-gappy (parsimony informative and gappy out)
-clipkit_dir="$out_dir/alignments/aln_clipkit2"
+clipkit_dir="$phylo_dir/alignments/aln_clipkit2"
 mkdir -p "$clipkit_dir" && cd "$clipkit_dir"
 ls "$aln_dir/"*".aln" | while read -r input
 do
@@ -191,8 +190,8 @@ conda activate busco-phylogenomics_env
 #   For each trimming method, 2919 gene trees are inferred
 for method in trimal clipkit clipkit2;
 do
-    aln_dir="$out_dir/alignments/aln_$method"
-    loci_dir="$out_dir/loci/$method"
+    aln_dir="$phylo_dir/alignments/aln_$method"
+    loci_dir="$phylo_dir/loci/$method"
     mkdir -p "$loci_dir" && cd "$loci_dir"
     iqtree -S "$aln_dir" -B 1000 -msub nuclear --prefix loci -T "$threads"
 done
@@ -201,7 +200,7 @@ done
 #   All three should be the same (besides the alignment suffix)
 for method in trimal clipkit clipkit2;
 do
-    loci_dir="$out_dir/loci/$method"
+    loci_dir="$phylo_dir/loci/$method"
     grep "Reading alignment file" $loci_dir/loci.log | \
     # Remove everything before busco ID with greedy matching
     sed 's/.*\///' | \

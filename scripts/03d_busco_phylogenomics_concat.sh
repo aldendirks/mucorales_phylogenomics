@@ -23,7 +23,7 @@ conda activate busco-phylogenomics_env
 threads="$SLURM_CPUS_PER_TASK"
 
 project_dir="/scr1/users/dirksa/projects/mucorales"
-phylo_dir="$project_dir/phylo/run_20260713"
+phylo_dir="$project_dir/phylo"
 
 aln_clipkit="$phylo_dir/alignments/aln_clipkit"
 aln_clipkit2="$phylo_dir/alignments/aln_clipkit2"
