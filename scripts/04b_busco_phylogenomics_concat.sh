@@ -7,8 +7,8 @@
 #SBATCH --mem=500G
 #SBATCH --time=30-00:00:00
 #SBATCH --array=1-21%7
-#SBATCH --output=/home/dirksa/logs/%x-%j.log
-#SBATCH --error=/home/dirksa/logs/%x-%j-E.log
+#SBATCH --output=/home/dirksa/logs/%x-%j.out
+#SBATCH --error=/home/dirksa/logs/%x-%j.err
 
 # Needs about 30 days wall-clock time limit
 # Set to 1 day for just concordance vectors analysis

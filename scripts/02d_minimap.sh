@@ -63,7 +63,7 @@ do
             sed 's/edge_/contig_/g' >> "$out_dir/contigs_to_remove.txt"
     fi
 
-    # Remove contigs
+    # Remove mitogenome and redundant contigs and sort and rename the remaining sequences
     cat "$out_dir/contigs_to_remove.txt"
     seqkit grep -v -f "$out_dir/contigs_to_remove.txt" "$asm" |\
         seqkit sort -l -r | seqkit replace -p '.+' -r 'contig_{nr}' > "$dir/assembly_filtered_sorted.fasta"

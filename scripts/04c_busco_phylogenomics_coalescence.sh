@@ -7,8 +7,8 @@
 #SBATCH --mem=400G
 #SBATCH --time=1-00:00:00
 #SBATCH --array=1-21
-#SBATCH --output=/home/dirksa/logs/%x-%j.log
-#SBATCH --error=/home/dirksa/logs/%x-%j-E.log
+#SBATCH --output=/home/dirksa/logs/%x-%j.out
+#SBATCH --error=/home/dirksa/logs/%x-%j.err
 
 set -euo pipefail
 
