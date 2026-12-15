@@ -28,7 +28,7 @@ dataset_options <- dataset_options[order(dataset_df$Var1, as.numeric(dataset_df$
 for (num in c(1:21)) {
 
 dataset <- dataset_options[num]
-concat_dir <- file.path("data", "concat", dataset)
+concat_dir <- file.path("phylo", "concat", dataset)
 figures_dir <- file.path("figs", "trees", dataset, "taxonomy_plots")
 dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
 
@@ -327,3 +327,5 @@ for (genus in genus_nodes_df[genus_nodes_df$tip != T,]$taxon) {
   plot_taxon_collapsed(tree = concat_tree$rooted_phy, nodes_df = genus_nodes_df, cf_df = concat_cf, focus_taxon = genus, bar_width = bar_width, outfile = file.path(figures_dir, paste0("genera_collapsed_", genus, ".pdf")))
   plot_taxon_collapsed(tree = concat_tree$rooted_phy, nodes_df = genus_nodes_df, cf_df = concat_cf, focus_taxon = genus, pies = gcf_pies, bar_width = bar_width, pie_size = 0.04, exclude = TRUE, outfile = file.path(figures_dir, paste0("genera_collapsed_", genus, "_pies.pdf")))
   plot_taxon_collapsed(tree = concat_tree$rooted_phy, nodes_df = genus_nodes_df, cf_df = concat_cf, support = TRUE, focus_taxon = genus, bar_width = bar_width, outfile = file.path(figures_dir, paste0("genera_collapsed_", genus, "_support.pdf")))}
+
+}
