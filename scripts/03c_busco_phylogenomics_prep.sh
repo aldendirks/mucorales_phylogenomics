@@ -133,7 +133,7 @@ echo -e "cutoff\tcount" > "$phylo_dir/cutoff.log"
 for cutoff in {1..100}
 do
     awk -v cutoff="$cutoff" '
-        $3 ~ /^[0-9]+(\.[0-9]+)?$/ && $4 != "BUSCO" && $3 > cutoff {
+        $3 ~ /^[0-9]+(\.[0-9]+)?$/ && $4 != "BUSCO" && $3 >= cutoff {
             count++
         }
         END {
@@ -143,13 +143,13 @@ do
 done
 
 # Taxon inclusion threshold values (number of taxa/genomes):
-#   33% (2919)
+#   33% (2919) - equivalent from 1% to 44%
 #   75% (2606)
 #   90% (2421)
 #   95% (1952)
 #   98% (1151)
 #   99% (357)
-#   100% (0)
+#   100% (34)
 
 # Align and trim the BUSCOs
 #   This python script is important because it ensures that the selected BUSCOs are single-copy.

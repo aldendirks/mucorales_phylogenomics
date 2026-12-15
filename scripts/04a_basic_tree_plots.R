@@ -30,7 +30,7 @@ for (num in c(1:21)) {
 dataset <- dataset_options[num]
 astral_dir <- file.path("phylo", "coalescence", dataset)
 concat_dir <- file.path("phylo", "concat", dataset)
-figures_dir <- file.path("figures", "trees", dataset)
+figures_dir <- file.path("figs", "trees", dataset)
 dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
 
 
