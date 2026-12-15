@@ -151,7 +151,6 @@ done
 #   95% (1952)
 #   98% (1151)
 #   99% (357)
-#   rare (< 75% of taxa) (remove BUSCOs present in most samples, keep only rarer BUSCOs)
 
 # Align and trim the BUSCOs
 #   This python script is important because it ensures that the selected BUSCOs are single-copy.
