@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Prepare samples for BUSCO phylogenomic analysis
+# BUSCO phylogenomics: prepare data
 
 #SBATCH --job-name=loci
 #SBATCH --cpus-per-task=64
@@ -123,7 +123,7 @@ do
     fi
 done < "$list"
 
-# As of December 14, 2026: 261 high-quality NCBI genomes and 38 high-quality CHOP genomes
+# Analyzed 278 genomes in July. As of December 14, 2026: 261 high-quality NCBI genomes and 38 high-quality CHOP genomes. 
 
 # Run count script
 count_buscos.py -i "$busco_select" > "$out_dir/count.log"
