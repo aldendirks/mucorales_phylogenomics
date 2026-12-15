@@ -1,2 +1,5 @@
 .DS_Store
+.RData
+.Rhistory
 /scripts/00_organize_scripts.py
+.Rproj.user
