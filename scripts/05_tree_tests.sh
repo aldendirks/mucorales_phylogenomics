@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Conduct tree tests on a set of candidate species tree topologies for each locus.  
-# A tree test provides p-values for whether a candidate topologies is significantly worse than alternative topologies.
+# A tree test provides p-values for whether a candidate topology is significantly worse than alternative topologies.
 # So a p-value < 0.05 allows you to *reject* a tree but multiple trees > 0.05 does not prove that any one tree is correct or the best.
 
 # Script runs in three steps: 
@@ -26,15 +26,20 @@ conda activate iqtree3_env # version 3.0.1
 
 # Config
 project_dir="/scr1/users/dirksa/projects/mucorales"
-phylo_dir="$project_dir/phylo/busco-phylogenomics/20260713-GCA"
+data_dir="$project_dir/data"
+phylo_dir="$project_dir/phylo"
+
+tree_tests_dir="$phylo_dir/tree_tests"
+manifest="$tree_tests_dir/manifest.tsv"
+
 trim="clipkit"
 cutoff="33"
-alignment_dir="$phylo_dir/alignments/aln_$trim"
+
+aln_dir="$phylo_dir/alignments/aln_$trim"
 mapping_file="$phylo_dir/tree_tests/aln_to_tree_map.txt"
-model_file="$phylo_dir/concat/$trim-$cutoff/iqtree/concat.best_model.nex"
-tree_pattern="$(echo $project_dir/daft/data/rooted_species_tree*75.nwk)"
-tests_dir="$phylo_dir/tree_tests"
-manifest="$tests_dir/manifest.tsv"
+model_file="$phylo_dir/concat/$trim-$cutoff/concat.best_model.nex"
+
+tree_pattern="$(echo $data_dir/tree_tests/T*.nwk)"
 
 usage() {
     cat <<'EOF'
@@ -51,11 +56,11 @@ mode="${1:-run}"
 case "$mode" in
     prepare)
         python3 tree_tests.py prepare \
-            --alignment-dir "$alignment_dir" \
+            --alignment-dir "$aln_dir" \
             --mapping-file "$mapping_file" \
             --model-file "$model_file" \
             --tree-pattern "$tree_pattern" \
-            --tests-dir "$tests_dir" \
+            --tests-dir "$tree_tests_dir" \
             --trim "$trim"
         ;;
     run)

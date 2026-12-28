@@ -10,8 +10,8 @@ trim_strategy=("clipkit" "clipkit2" "trimal")
 
 # Create summary
 cd "$phylo_dir"
-printf "method\ttrim\tcutoff\ttaxa\tpartitions_all\tsites_all\tpartitions_original\tpartitions_good\tsites_good\tlikelihood_unconstrained\tlikelihood_ml\tlikelihood_consensus\n" > "$phylo_dir/phylo_summary.tsv"
-for method in "concat" "coalescent"; do
+printf "method\ttrim\tcutoff\ttaxa\tpartitions_all\tsites_all\tpartitions_original\tpartitions_good\tsites_good\n" > "$phylo_dir/phylo_summary.tsv"
+for method in "concat"; do
     for trim in "${trim_strategy[@]}"; do
         input=$(grep "Input data: " "$phylo_dir/loci/$trim/loci.iqtree")
         taxa=$(echo "$input" | awk '{print $3}')
@@ -23,10 +23,7 @@ for method in "concat" "coalescent"; do
             taxa_good=$(echo "$input_good" | awk '{print $3}')
             partitions_good=$(echo "$input_good" | awk '{print $6}')
             sites_good=$(echo "$input_good" | awk '{print $9}')
-            likelihood_unconstrained=$(grep "Unconstrained log-likelihood (without tree):" "$phylo_dir/concat/$trim-$cutoff/concat.iqtree" | grep -oE "[+-]?[0-9]+(\.[0-9]+)?")
-            likelihood_ml=$(grep "Log-likelihood of the tree:" "$phylo_dir/concat/$trim-$cutoff/concat.iqtree" | grep -oE "[+-]?[0-9]+(\.[0-9]+)?" | head -n 1)
-            likelihood_consensus=$(grep "Log-likelihood of consensus tree: " "$phylo_dir/concat/$trim-$cutoff/concat.iqtree" | grep -oE "[+-]?[0-9]+(\.[0-9]+)?")
-            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$method" "$trim" "$cutoff" "$taxa" "$partitions" "$sites" "$input_original" "$partitions_good" "$sites_good" "$likelihood_unconstrained" "$likelihood_ml" "$likelihood_consensus" >> "$phylo_dir/phylo_summary.tsv"
+            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$method" "$trim" "$cutoff" "$taxa" "$partitions" "$sites" "$input_original" "$partitions_good" "$sites_good" >> "$phylo_dir/phylo_summary.tsv"
         done 
     done
 done

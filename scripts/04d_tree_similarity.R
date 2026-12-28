@@ -709,7 +709,7 @@ for (i in seq_along(unique_genus_trees)) {
   plots[[i]] <- p
 }
 
-# Save plots
+# Save plot and trees
 combined_plot <- wrap_plots(plots, ncol = 4)
 ggsave(file.path(figures_dir, "unique_genus_trees.pdf"), combined_plot, width = 24, height = 24)
 
