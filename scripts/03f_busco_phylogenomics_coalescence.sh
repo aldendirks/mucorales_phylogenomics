@@ -19,7 +19,7 @@ eval "$(conda shell.bash hook)"
 threads="$SLURM_CPUS_PER_TASK"
 
 project_dir="/scr1/users/dirksa/projects/mucorales"
-phylo_dir="$project_dir/phylo/run_20260713"
+phylo_dir="$project_dir/phylo"
 
 cutoff_values=(33 75 90 95 98 99 100)
 trim_strategy=("clipkit" "clipkit2" "trimal")

@@ -1,27 +1,26 @@
 ############################## LOAD LIBRARIES ##################################
 
-library(ape) # read.tree
+library(ape)
+library(extrafont)
 library(ggtree)
 library(patchwork)
-library(phangorn) # RF.dist
-library(phytools) # reroot
-library(readxl) # read_excel function
+library(phangorn)
+library(phytools)
+library(readxl)
 library(tidyverse)
-library(TreeDist) # MatchingSplitDistance
+library(TreeDist)
+library(vegan)
 
 
 ################################# CONFIG #######################################
 
-getwd()
 trim_options <- c("clipkit", "clipkit2", "trimal")
 threshold_options <- c("33", "75", "90", "95", "98", "99", "100")
-#trim_options <- c("clipkit2", "trimal")
-#threshold_options <- c("33", "75", "90", "95")
 dataset_df <- expand.grid(trim_options, threshold_options)
 dataset_options <- paste(dataset_df$Var1, dataset_df$Var2, sep = "-")
 dataset_options <- dataset_options[order(dataset_df$Var1, as.numeric(dataset_df$Var2))]
-data_dir <- file.path("data", "tree_distance")
-figures_dir <- file.path("figs", "tree_distance")
+data_dir <- file.path("data", "tree_variation")
+figures_dir <- file.path("figs", "tree_variation")
 dir.create(data_dir, recursive = TRUE, showWarnings = FALSE)
 dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
 
@@ -62,7 +61,7 @@ root_by_outgroup_mrca <- function(tr, outgroups) {
     return(NULL)
   }
   
-  # Find MRCA of the three outgroup taxa
+  # Find MRCA of the outgroup taxa
   mrca_node <- ape::getMRCA(tr, outgroups)
   if (is.null(mrca_node) || is.na(mrca_node)) {
     warning("Could not identify outgroup MRCA")
@@ -100,16 +99,142 @@ ms_distance_pair <- function(tree1, tree2) {
   MatchingSplitDistance(t1, t2)
 }
 
+# Format and check matrix validity
+format_matrix <- function(mat) {
+  mat <- as.matrix(mat)
+  storage.mode(mat) <- "numeric"
+  if (nrow(mat) != ncol(mat)) {
+    stop(sprintf("Matrix is not square (%d rows x %d cols).", nrow(mat), ncol(mat)))
+  } else if (!isSymmetric(mat)) {
+    stop("Matrix is not symmetrical")
+  } else if (!all(diag(mat) == 0)) {
+    stop("Matrix diagonals not equal to 0")
+  } else if (any(is.na(mat))) {
+    stop("NA values in matrix")
+  }
+  mat
+}
+
+# Ordination
+mds_ordination <- function(mat, correction = NULL, outfile = NULL, width = 10, height = 10) {
+  
+  # Make sure matrix is in good order
+  mat <- format_matrix(mat)
+  
+  # Check correction
+  if (!is.null(correction) && !correction %in% c("lingoes", "cailliez")) {
+    stop("Correction must be NULL, 'lingoes', or 'cailliez'")
+  }
+  
+  # Run PCoA
+  #   If correction is NULL then no correction
+  ord <- wcmdscale(as.dist(mat), eig = TRUE, add = correction)
+  
+  # Plot
+  #   Color points by mean distance from all other points (trees)
+  pcoa_df <- data.frame(tree = rownames(mat), PCo1 = ord$points[, 1],  PCo2 = ord$points[, 2])
+  positive_eig <- ord$eig > 0
+  var_exp <- 100 * ord$eig / sum(ord$eig[positive_eig])
+  p <- ggplot(pcoa_df, aes(PCo1, PCo2)) + geom_point(size = 2) + theme_minimal() +
+    labs(x = sprintf("PCo1 (%.1f%%)", var_exp[1]), y = sprintf("PCo2 (%.1f%%)", var_exp[2]))
+  if (!is.null(outfile)) ggsave(outfile, p, height = height, width = width)
+  
+  # Return ordination list
+  list(ordination = ord, plot = p)
+}
+nmds_ordination <- function(mat, tree_index, outfile = NULL, width = 10, height = 10) {
+  
+  # Make sure matrix is in good order
+  mat <- format_matrix(mat)
+  
+  # Run NMDS
+  ord <- metaMDS(as.dist(mat), try = 100, trymax = 500)
+  
+  # Extract site scores and metadata
+  scores_df <- as.data.frame(ord$points) |>
+    dplyr::rename(NMDS1 = MDS1, NMDS2 = MDS2) |>
+    tibble::rownames_to_column("tree_label") |>
+    dplyr::left_join(
+      tree_index |>
+        dplyr::mutate(
+          busco_threshold = sub(".*-", "", tree_id),
+          trim_method = sub("-[0-9]+$", "", tree_id),
+          tree_type = dplyr::recode(tree_type, astral = "coalescence", concat = "concatenation")
+        ) |>
+        dplyr::select(tree_label, busco_threshold, trim_method, tree_type),
+      by = "tree_label"
+    )
+  
+  threshold_levels <- levels(factor(scores_df$busco_threshold))
+  threshold_colors <- setNames(scales::hue_pal()(length(threshold_levels)), threshold_levels)
+  threshold_breaks <- c(setdiff(threshold_levels, "100"), intersect("100", threshold_levels))
+  fill_colors <- c(
+    coalescence = "white",
+    setNames(unname(threshold_colors), paste0("concatenation_", names(threshold_colors)))
+  )
+  scores_df <- scores_df |>
+    dplyr::mutate(
+      point_fill = dplyr::if_else(
+        tree_type == "coalescence",
+        "coalescence",
+        paste0("concatenation_", busco_threshold)
+      )
+    )
+  
+  # Plot
+  p <- ggplot(scores_df, aes(NMDS1, NMDS2, color = factor(busco_threshold), shape = trim_method, fill = point_fill)) +
+    stat_ellipse(
+      data = scores_df,
+      aes(NMDS1, NMDS2, group = tree_type, linetype = tree_type),
+      inherit.aes = FALSE,
+      color = "grey30",
+      level = 0.95,
+      linewidth = 0.8,
+      show.legend = FALSE
+    ) +
+    geom_point(size = 4, stroke = 1, alpha = 0.75) +
+    theme_minimal() +
+    scale_shape_manual(
+      values = c(clipkit = 21, clipkit2 = 22, trimal = 24), 
+      labels = c(clipkit = "ClipKIT \"gappy\"", clipkit2 = "ClipKIT \"kpi\"", trimal = "TrimAl")
+      ) +
+    scale_linetype_manual(values = c(coalescence = "dashed", concatenation = "solid"), guide = "none") +
+    scale_color_manual(values = threshold_colors, breaks = threshold_breaks) +
+    scale_fill_manual(
+        values = fill_colors,
+        breaks = c("coalescence", paste0("concatenation_", threshold_levels[1])),
+        labels = c("Coalescence", "Concatenation")
+      ) +
+    guides(
+      color = guide_legend(title = "BUSCO threshold (%)", override.aes = list(fill = "white", alpha = 1)),
+      shape = guide_legend(title = "Trimming method", override.aes = list(fill = "white", alpha = 1, color = "grey30")),
+      fill = guide_legend(title = "Phylogenomic analysis", override.aes = list(fill = c("white", "grey30"), color = "grey30", shape = 21))
+      ) +
+    labs(x = "NMDS1", y = "NMDS2", subtitle = paste0("Stress = ", round(ord$stress, 3))) +
+    theme(
+      text = element_text(size = 16),
+      axis.title = element_text(size = 18),
+      axis.text = element_text(size = 15),
+      plot.subtitle = element_text(size = 15),
+      legend.title = element_text(size = 16),
+      legend.text = element_text(size = 14)
+      )
+  if (!is.null(outfile)) ggsave(outfile, p, height = height, width = width)
+  
+  # Return ordination list
+  list(ordination = ord, scores = scores_df, plot = p)
+}
+
 # Collapse a tree to genus level
 collapse_tree_by_genus <- function(tr, tip_genus) {
-  
+
   # Get genus for each tip (ordered according to tip order)
   genus_map <- tip_genus$Tax_Genus[match(tr$tip.label, tip_genus$Tree_Formatted)]
   genera <- unique(genus_map)
-  
+
   # Store non-monophyletic genera
   nonmono <- list()
-  
+
   # Require every genus to be monophyletic
   #   For every genus, get tip labels, find MRCA and its descendants, and 
   #   compare descents to genus tip labels to make sure they are the same 
@@ -128,7 +253,7 @@ collapse_tree_by_genus <- function(tr, tip_genus) {
       }
     }
   }
-  
+
   # If any genus is non-monophyletic, don't collapse tree
   if (length(nonmono) > 0) {
     nonmono_df <- purrr::map_dfr(nonmono, \(x) {
@@ -140,15 +265,15 @@ collapse_tree_by_genus <- function(tr, tip_genus) {
     )
     return(list(tree = NULL, nonmonophyletic = nonmono_df, missing_genus = character(0)))
   }
-  
+
   # Keep one representative tip per genus
   representatives <- tr$tip.label[!duplicated(genus_map)]
   tr_collapsed <- keep.tip(tr, representatives)
-  
+
   # Rename representative tips with genus names
   genus_names <- genus_map[match(tr_collapsed$tip.label, tr$tip.label)]
   tr_collapsed$tip.label <- genus_names
-  
+
   list(tree = tr_collapsed, nonmonophyletic = NULL, missing_genus = character(0))
 }
 
@@ -208,70 +333,96 @@ collapse_clade_to_polytomy <- function(tr, target_tips) {
 
 # Create canonical tree
 canonical_rooted_topology <- function(tr) {
-  
+
   # Remove branch lengths
   tr$edge.length <- NULL
-  
+
   # Ensure tree is rooted
   if (!is.rooted(tr)) {
     stop("Tree must be rooted before generating topology ID.")
   }
-  
+
   # Recursive function returning a canonical string for each node
   recurse <- function(node) {
-    
+
     # Tip
     if (node <= length(tr$tip.label)) {return(tr$tip.label[node])}
-    
+
     # Descendant nodes
     children <- tr$edge[tr$edge[, 1] == node, 2]
-    
+
     # Canonical representation of each child
     child_strings <- vapply(children, recurse, character(1))
-    
+
     # Ignore arbitrary ordering of children
     child_strings <- sort(child_strings)
-    
+
     paste0("(", paste(child_strings, collapse = ","), ")")
   }
-  
+
   # Root node
   root_node <- setdiff(tr$edge[, 1], tr$edge[, 2])[1]
-  
+
   recurse(root_node)
 }
 
 # Find MRCA nodes for requested clades
 get_highlight_nodes <- function(tree, clades) {
-  
+
   purrr::map2(clades, names(clades), \(tips, clade_name) {
-      
-      # Only use tips actually present in this tree
-      tips_present <- intersect(tips, tree$tip.label)
-      
-      if (length(tips_present) == 0) {
-        return(tibble(
-          clade = clade_name,
-          node = NA_integer_,
-          tips_present = list(character(0))
-        ))
-      }
-      
-      # For a single tip, the "clade" is just that tip
-      if (length(tips_present) == 1) {
-        node <- match(tips_present, tree$tip.label)
-      } else {
-        node <- ape::getMRCA(tree, tips_present)
-      }
-      
-      tibble(
+
+    # Only use tips actually present in this tree
+    tips_present <- intersect(tips, tree$tip.label)
+
+    if (length(tips_present) == 0) {
+      return(tibble(
         clade = clade_name,
-        node = node,
-        tips_present = list(tips_present)
-      )
+        node = NA_integer_,
+        tips_present = list(character(0))
+      ))
     }
-  ) |>
-    bind_rows()
+
+    # For a single tip, the "clade" is just that tip
+    if (length(tips_present) == 1) {
+      node <- match(tips_present, tree$tip.label)
+    } else {
+      node <- ape::getMRCA(tree, tips_present)
+    }
+
+    tibble(
+      clade = clade_name,
+      node = node,
+      tips_present = list(tips_present)
+    )
+  }
+  ) |> bind_rows()
+}
+
+# Find MAST (maximum agreement subtree)
+base_is_clade <- function(tree, tips) {
+  if (!all(tips %in% tree$tip.label)) return(FALSE)
+  mrca <- ape::getMRCA(tree, tips)
+  !is.null(mrca) && !is.na(mrca) && setequal(ape::extract.clade(tree, node = mrca)$tip.label, tips)
+}
+base_progressive_mast <- function(start) {
+  n_trees <- length(genus_trees)
+  order <- c(start:n_trees, if (start > 1L) seq_len(start - 1L))
+  agreement <- genus_trees[[order[1]]]
+  for (i in order[-1]) {
+    agreement <- phangorn::mast(agreement, genus_trees[[i]], rooted = TRUE)
+  }
+  agreement
+}
+base_candidate_clades <- function(tree) {
+  children <- split(tree$edge[, 2], tree$edge[, 1])
+  root <- setdiff(tree$edge[, 1], tree$edge[, 2])[1]
+  clades <- lapply(names(children), \(node) {
+    if (as.integer(node) == root) return(NULL)
+    tips <- ape::extract.clade(tree, node = as.integer(node))$tip.label
+    if (length(tips) < 2L) return(NULL)
+    tips
+  })
+  Filter(Negate(is.null), clades)
 }
 
 
@@ -299,8 +450,9 @@ write_csv(select(tree_index, -tree), file.path(data_dir, "tree_index.csv"))
 # Checks
 tree_index |> count(tree_type, rooted)
 tree_index |> select(tree_id, tree_type, rooted, n_tips)
-tree_index |> mutate(outgroup_monophyletic = purrr::map_lgl(tree, \(tr) {if (is.null(tr)) {FALSE} else {ape::is.monophyletic(tr, outgroups)}})) |>
-  count(tree_type, outgroup_monophyletic)
+tree_index |> mutate(outgroup_monophyletic = purrr::map_lgl(tree, \(tr) {
+  if (is.null(tr)) {FALSE} else {ape::is.monophyletic(tr, outgroups)}
+  })) |> count(tree_type, outgroup_monophyletic)
 
 
 ############################# TREE SIMILARITY ##################################
@@ -326,14 +478,14 @@ for (i in seq_len(n_trees)) {
     shared_tips_matrix[j, i] <- tips_shared
   }
 }
-rf_long <- as.data.frame(as.table(rf_matrix)) %>%
-  rename(tree_1 = Var1, tree_2 = Var2, rf_distance = Freq) %>%
+rf_long <- as.data.frame(as.table(rf_matrix)) |>
+  rename(tree_1 = Var1, tree_2 = Var2, rf_distance = Freq) |>
   mutate(
     tree_1 = factor(tree_1, levels = tree_ids),
     tree_2 = factor(tree_2, levels = rev(tree_ids))
   )
-msd_long <- as.data.frame(as.table(msd_matrix)) %>%
-  rename(tree_1 = Var1, tree_2 = Var2, ms_distance = Freq) %>%
+msd_long <- as.data.frame(as.table(msd_matrix)) |>
+  rename(tree_1 = Var1, tree_2 = Var2, ms_distance = Freq) |>
   mutate(
     tree_1 = factor(tree_1, levels = tree_ids),
     tree_2 = factor(tree_2, levels = rev(tree_ids))
@@ -350,14 +502,18 @@ write.csv(shared_tips_matrix, file.path(data_dir, "shared_tips_matrix.csv"), quo
 
 ############################### PLOT HEATMAP ###################################
 
+theme_heatmap <- theme_minimal() + theme(
+  axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
+  axis.text = element_text(size = 24),
+  panel.grid = element_blank()
+)
+
 # Robinson–Foulds (RF) heatmap
 rf_heatmap <- ggplot(rf_long, aes(x = tree_1, y = tree_2, fill = rf_distance)) + 
   geom_tile(color = "white", linewidth = 0.25) + coord_equal() +
   scale_fill_viridis_c(option = "C", name = "RFD") +
-  labs(title = "Robinson-Foulds Distance across \nBUSCO datasets and trimming methods", x = NULL, y = NULL) +
-  theme_minimal(base_size = 11) + theme(axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1), 
-                                        axis.text = element_text(size = 14),
-                                        panel.grid = element_blank())
+  labs(title = NULL, x = NULL, y = NULL) +
+  theme_heatmap
 ggsave(filename = file.path(figures_dir, "heatmap_pairwise_rfd.png"), plot = rf_heatmap,
   width = max(6, n_trees * 0.6), height = max(6, n_trees * 0.6), dpi = 300)
 
@@ -365,55 +521,158 @@ ggsave(filename = file.path(figures_dir, "heatmap_pairwise_rfd.png"), plot = rf_
 msd_heatmap <- ggplot(msd_long, aes(x = tree_1, y = tree_2, fill = ms_distance)) + 
   geom_tile(color = "white", linewidth = 0.25) + coord_equal() +
   scale_fill_viridis_c(option = "C", name = "MSD") +
-  labs(title = "Matching Split Distance across \nBUSCO datasets and trimming methods", x = NULL, y = NULL) +
-  theme_minimal(base_size = 11) + theme(axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1), 
-                                        axis.text = element_text(size = 14),
-                                        panel.grid = element_blank())
+  labs(title = NULL, x = NULL, y = NULL) +
+  theme_heatmap
 ggsave(filename = file.path(figures_dir, "heatmap_pairwise_msd.png"), plot = msd_heatmap,
        width = max(6, n_trees * 0.6), height = max(6, n_trees * 0.6), dpi = 300)
 
 
+######################### MULTIDIMENSIONAL PLOTTING ############################
+
+# Information on PCA, PCoA, and NMDS:
+#   https://www.cd-genomics.com/blog/pca-pcoa-nmds-differences-applications/
+
+# Principal Coordinate Analysis (PCoA) is the exact same thing as Metric Multidimensional Scaling (MDS). 
+# Principal Component Analysis (PCA) is a closely related technique that qualifies as a special case of MDS, 
+# but it operates directly on a feature matrix rather than a pre-computed distance matrix.
+
+# PCoA starts from a different premise [than PCA]. Instead of summarizing 
+# variance across original variables, it starts with a matrix of pairwise 
+# distances among samples. The core question is no longer “Which directions 
+# explain variance?” It becomes “How can these sample-to-sample dissimilarities 
+# be represented in a Euclidean coordinate system?” That shift sounds subtle, 
+# but it changes the biological meaning of the ordination from the ground up.
+
+# PCoA ----
+
+# If there are a substantial number of large negative values, then nonEuclidian and need to correct
+#   One of the most important strengths of PCoA is also one of the most misunderstood. 
+#   If the chosen distance matrix is not strictly Euclidean, the eigendecomposition 
+#   can produce negative eigenvalues. This is not just a technical nuisance. It 
+#   is a signal that the distance relationships cannot be represented perfectly 
+#   in ordinary Euclidean space.
+
+# MSD
+#   The PCoA is telling me that MSD space is not well approximated by a Euclidean space!
+#   If the correlation is very high (e.g., >0.95), the choice of correction does not matter much.
+result_msd_pcoa <- mds_ordination(msd_matrix, outfile = file.path(figures_dir, "pcoa_msd.pdf"))
+eig <- result_msd_pcoa$ordination$eig
+sum(abs(eig[eig < 0])) / sum(abs(eig)) # fraction of total eigenvalue magnitude that is negative
+eig[eig < 0]
+result_msd_lin <- mds_ordination(msd_matrix, outfile = file.path(figures_dir, "pcoa_msd_lingoes.pdf"), correction = "lingoes")
+result_msd_cal <- mds_ordination(msd_matrix, outfile = file.path(figures_dir, "pcoa_msd_cailliez.pdf"), correction = "cailliez")
+protest(result_msd_lin$ordination$points[,1:2], result_msd_cal$ordination$points[,1:2], permutations = 999)
+
+# Robinson-Foulds
+result_rf_pcoa <- mds_ordination(rf_matrix, outfile = file.path(figures_dir, "pcoa_rfd.pdf"))
+eig <- result_rf_pcoa$ordination$eig
+sum(abs(eig[eig < 0])) / sum(abs(eig)) # fraction of total eigenvalue magnitude that is negative
+eig[eig < 0]
+result_rf_lin <- mds_ordination(rf_matrix, outfile = file.path(figures_dir, "pcoa_rfd_lingoes.pdf"), correction = "lingoes")
+result_rf_cal <- mds_ordination(rf_matrix, outfile = file.path(figures_dir, "pcoa_rfd_cailliez.pdf"), correction = "cailliez")
+protest(result_rf_lin$ordination$points[,1:2], result_rf_cal$ordination$points[,1:2], permutations = 999)
+
+# NMDS ----
+
+# NMDS is focused on rank order
+#   Lower stress means the two-dimensional or three-dimensional map is doing a 
+#   better job of respecting the original ordering of sample relationships  
+#   Unlike PCA, which offers explained variance, or PCoA, which offers eigenvalue-based summaries, 
+#   NMDS asks the analyst to look directly at goodness of fit (called stress) .
+result_msd_nmds <- nmds_ordination(msd_matrix, tree_index, outfile = file.path(figures_dir, "nmds_msd.pdf"), height = 8, width = 12)
+result_rf_nmds <- nmds_ordination(rf_matrix, tree_index, outfile = file.path(figures_dir, "nmds_rfd.pdf"), height = 8, width = 12)
+
+# Quick Guidelines for Stress Values
+#   < 0.05: Excellent representation with minimal distortion.
+#   < 0.10: Great representation.
+#   < 0.20: Good and acceptable for interpretation.
+#   > 0.30: Poor representation; the plot is unreliable.
+
+# Correlations ----
+
+# NMDS has high correlation, better 2D representation of the data. 
+# Report stress and correlation with original distance matrix.
+original_matrices <- list(
+  MSD = msd_matrix,
+  RF = rf_matrix
+)
+ordinations <- list(
+  MSD_PCoA = result_msd_pcoa,
+  MSD_Lingoes = result_msd_lin,
+  MSD_Cailliez = result_msd_cal,
+  MSD_NMDS = result_msd_nmds,
+  RF_PCoA = result_rf_pcoa,
+  RF_Lingoes = result_rf_lin,
+  RF_Cailliez = result_rf_cal,
+  RF_NMDS = result_rf_nmds
+)
+ordination_correlations <- purrr::imap_dfr(ordinations, function(x, name) {
+  original <- if (grepl("^MSD", name)) msd_matrix else rf_matrix
+  original_dist <- as.vector(as.dist(original))
+  ordination_dist <- as.vector(dist(x$ordination$points[, 1:2]))
+  tibble::tibble(
+    ordination = name,
+    pearson = cor(original_dist, ordination_dist, method = "pearson"),
+    spearman = cor(original_dist, ordination_dist, method = "spearman")
+  )
+})
+ordination_correlations
+
+
 ########################## UNIQUE GENUS TREES ##################################
 
+# Now that I have characterized tree distances, let's actually explore the various trees.
+
+# A maximum agreement subtree (MAST) removes conflicting species (taxa) to keep a completely resolved, unambiguous tree structure, 
+# whereas a consensus tree keeps all species and collapses conflicting branches into polytomies (unresolved nodes).
+
+# Prep ----
+
+# Exclude 100% BUSCO-threshold trees from the unique genus-tree analysis given that they were so different. 
+tree_index_filtered <- tree_index |> dplyr::filter(sub(".*-", "", tree_id) != "100")
+
 # Collapse species tree to genus
-#   Genus trees (tree_index$tree) are correct!
-tip_genus <- samples |> select(Tree_Formatted, Tax_Genus) |> filter(!is.na(Tree_Formatted), !is.na(Tax_Genus)) |> distinct()
-collapse_results <- lapply(tree_index$tree, collapse_tree_by_genus, tip_genus = tip_genus)
-trees_genus <- lapply(collapse_results, `[[`, "tree")
-target_clade <- c("Mucor group A", "Mucor group B", "Parasitella")
-trees_genus <- lapply(trees_genus, collapse_clade_to_polytomy, target_tips = target_clade)
-tree_index <- tree_index |> mutate(genus_tree = trees_genus, genus_valid = !purrr::map_lgl(genus_tree, is.null))
+#   Lookup table (tip label and corresponding genus)
+tip_genus_lookup <- samples |> select(Tree_Formatted, Tax_Genus) |> filter(!is.na(Tree_Formatted), !is.na(Tax_Genus)) |> distinct()
+#   Collapse trees
+collapsed_results <- lapply(tree_index_filtered$tree, collapse_tree_by_genus, tip_genus = tip_genus_lookup)
+#   Extract the collapsed genus trees
+genus_trees <- lapply(collapsed_results, `[[`, "tree")
+genus_trees_labels <- tree_index_filtered$tree_label
+tree_index_filtered <- tree_index_filtered |> 
+  mutate(genus_tree = genus_trees, genus_valid = !purrr::map_lgl(genus_tree, is.null))
 
-# Get nonmonophyletic genera report
-#   No nonmonophyletic genera
-nonmono_report <- purrr::map2_dfr(collapse_results, seq_along(collapse_results), \(result, i) {
-    if (is.null(result$nonmonophyletic)) {return(tibble())}
-    result$nonmonophyletic |> mutate(tree_id = tree_index$tree_id[i], tree_type = tree_index$tree_type[i], tree_label = tree_index$tree_label[i], .before = 1)
-  })
-nonmono_report
+# Validate genus trees
+failed_base_trees <- which(vapply(collapsed_results, \(result) is.null(result$tree), logical(1)))
+if (length(failed_base_trees) > 0) {
+  stop(
+    "Could not collapse genera for base-tree input(s): ",
+    paste(tree_index_filtered$tree_label[failed_base_trees], collapse = ", ")
+  )
+}
+if (length(genus_trees) < 2) {
+  stop("At least two trees are required to find a common base tree.")
+}
+all_tips <- genus_trees[[1]]$tip.label
+if (!all(vapply(genus_trees, \(tree) setequal(tree$tip.label, all_tips), logical(1)))) {
+  stop("Base-tree input trees must have matching genus tip sets.")
+}
+if (!all(vapply(genus_trees, ape::is.rooted, logical(1)))) {
+  stop("All base-tree input trees must be rooted.")
+}
 
-# Checks
-# Check that all loaded trees are rooted
-tree_index |> mutate(rooted = purrr::map_lgl(tree, is.rooted)) |> count(tree_type, rooted)
-# Check number of genera represented in each collapsed tree
-#   44 genera
-check_genera <- tree_index |> mutate(n_genera = purrr::map_int(genus_tree, \(tr) {if (is.null(tr)) NA_integer_ else length(tr$tip.label)})) |> select(tree_id, tree_type, genus_valid, n_genera) |> arrange(n_genera, tree_id)
-# Check which genera are present in each valid collapsed tree
-#   1 genus set
-genus_sets <- tree_index |> mutate(genus_set = purrr::map(genus_tree, \(tr) {if (is.null(tr)) character(0) else sort(tr$tip.label)}))
-genus_sets |> summarise(n_unique_genus_sets = n_distinct(paste(purrr::map_chr(genus_set, paste, collapse = "|"))))
-genus_sets |> mutate(genus_set_id = purrr::map_chr(genus_set, paste, collapse = "|")) |> count(genus_set_id, sort = TRUE)
+# Unique genues trees ----
 
 # Generate topology ID for every tree
-tree_index <- tree_index |> mutate(topology_id = purrr::map_chr(genus_tree, \(tr) {
+tree_index_filtered <- tree_index_filtered |> mutate(topology_id = purrr::map_chr(genus_tree, \(tr) {
     if (is.null(tr)) {NA_character_} else {canonical_rooted_topology(tr)}}))
-topology_lookup <- tree_index |> filter(!is.na(topology_id)) |> 
+topology_lookup <- tree_index_filtered |> filter(!is.na(topology_id)) |> 
   count(topology_id, name = "n_trees") |> arrange(desc(n_trees), topology_id) |>
   mutate(
     topology = paste0("T", sprintf("%02d", row_number())),
     proportion = n_trees / sum(n_trees)
   )
-tree_topology <- tree_index |>
+tree_topology <- tree_index_filtered |>
   left_join(topology_lookup, by = "topology_id") |>
   select(tree_id, tree_type, n_tips, genus_valid, topology, topology_id)
 write_csv(tree_topology, file.path(data_dir, "topology_assignment.csv"))
@@ -431,106 +690,504 @@ write.csv(topology_summary, file.path(data_dir, "topology_summary.csv"))
 # Extract one representative tree for every unique topology
 #   Make sure to match by tree_id and tree_type!!
 representative <- tree_topology |> arrange(topology) |> group_by(topology) |> slice(1) |> ungroup()
-representative <- representative |> left_join(tree_index |> select(tree_id, tree_type, genus_tree), by = c("tree_id", "tree_type"))
+representative <- representative |> left_join(tree_index_filtered |> select(tree_id, tree_type, genus_tree), by = c("tree_id", "tree_type"))
 representative <- representative |> left_join(topology_summary |> select(topology, datasets), by = c("topology"))
 unique_genus_trees <- representative$genus_tree
 class(unique_genus_trees) <- "multiPhylo"
 length(unique_genus_trees)
 
-# Rotate nodes for T02, T04, and T05 for comparable displays across trees
-rotate_taxa <- c(
-  "Benjaminiella",
-  "Cokeromyces",
-  "Mycotypha",
-  "Mucor group D",
-  "Blakeslea",
-  "Choanephora",
-  "Gilbertella",
-  "Mucor group A",
-  "Mucor group B",
-  "Parasitella",
-  "Mucor group C",
-  "Actinomucor"
-)
-
-# Define clades to highlight
-highlight_clades <- list(
-  "Mycotypha" = "Mycotypha",
-  "Radiomyces" = "Radiomyces",
-  "Parasitella + Mucor A + Mucor B" = c(
-    "Parasitella",
-    "Mucor group A",
-    "Mucor group B"
-  )
-)
-highlight_colors <- c(
-  "Mycotypha" = "#756BB1",
-  "Radiomyces" = "#2CA25F",
-  "Parasitella + Mucor A + Mucor B" = "#E6550D"
-)
-
 # Plot all unique trees
+#   16 unique genus-collapsed trees
+#   11 when BUSCO 100 trees are excluded
 plots <- list()
 for (i in seq_along(unique_genus_trees)) {
   tree <- unique_genus_trees[[i]]
   # Format dataset list
   dataset_text <- paste(strwrap(representative$datasets[i], width = 70), collapse = "\n")
-  p <- ggtree(tree) + 
-    labs(title = representative$topology[i], subtitle = paste0("Datasets: ", dataset_text)) +
-    geom_tiplab(size = 3, fontface = "italic") + 
-    xlim_tree(3) + 
-    theme_tree() 
-  # Flip certain trees branches
-  if (length(threshold_options) < 7) {
-    if (representative$topology[i] %in% c("T02", "T03")) {
-      rotate_tips <- intersect(rotate_taxa, tree$tip.label)
-      if (length(rotate_tips) >= 2) {
-        rotate_node <- ape::getMRCA(tree, rotate_tips)
-        p <- rotate(p, rotate_node)
-        # Get the two descendant nodes of the rotated node to rotate to return to correct order
-        children <- tree$edge[tree$edge[, 1] == rotate_node, 2]
-        # Flip BOTH descendant clades
-        if (length(children) == 2) {
-          p <- rotate(p, children[1])
-          p <- rotate(p, children[2])
-        }
-      }
-    }
-  }
-  # Find the appropriate nodes in THIS tree
-  highlight_nodes <- get_highlight_nodes(tree, highlight_clades)
-  for (j in seq_len(nrow(highlight_nodes))) {
-    node <- highlight_nodes$node[j]
-    if (!is.na(node)) {
-      p <- p + geom_hilight(node = node, fill = highlight_colors[highlight_nodes$clade[j]], alpha = 0.7)
-    }
-  }
+  p <- ggtree(tree) + labs(title = representative$topology[i], subtitle = paste0("Datasets: ", dataset_text)) +
+    geom_tiplab(size = 4, fontface = "italic") + xlim_tree(3) + theme_tree() 
   plots[[i]] <- p
 }
 
 # Save plots
-if (length(threshold_options) < 7) {
-  plots_ordered <- plots[c(
-    which(representative$topology == "T01"),
-    which(representative$topology == "T02"),
-    which(representative$topology == "T05"),
-    which(representative$topology == "T04"),
-    which(representative$topology == "T03")
-  )]
-  combined_plot <- wrap_plots(plots_ordered, ncol = 3)
-  plot_width <- 24
-  plot_height <- 16
-  filename <- "unique_genus_trees_subset.pdf"
-} else {
-  combined_plot <- wrap_plots(plots, ncol = 4)
-  plot_width <- 24
-  plot_height <- 24
-  filename <- "unique_genus_trees_full.pdf"
-}
-ggsave(file.path(figures_dir, filename), combined_plot, width = plot_width, height = plot_height)
+combined_plot <- wrap_plots(plots, ncol = 4)
+ggsave(file.path(figures_dir, "unique_genus_trees.pdf"), combined_plot, width = 24, height = 24)
 
-# In summary:
-#   Two axes of species tree variation: concat vs. coalescence and clipkit vs. trimal
-#   Trimal has Radiomyces in a different position (plus Mucor and Parasitella) compared to ClipKIT
-#   Coalescence has Mycotypha in a different position compared to concat
-#   Concat ClipKIT33 differs from the other concat ClipKIT trees by in the topology of Mucor group B, Mucor group A, and Parasitella, which is shared by the trimal astral trees
+# Maximum agreement subtree (automatic) ----
+
+# Find MAST candidates
+base_mast_candidates <- lapply(seq_along(genus_trees), base_progressive_mast)
+
+# Identify unique rooted topologies
+base_candidate_signatures <- vapply(base_mast_candidates, canonical_rooted_topology, character(1))
+base_mast_candidates <- base_mast_candidates[!duplicated(base_candidate_signatures)]
+base_candidate_signatures <- base_candidate_signatures[!duplicated(base_candidate_signatures)]
+
+# Retain candidates with the maximum number of tips
+#   2 candidates, one with the most tips (35 v 34)
+base_mast_sizes <- vapply(base_mast_candidates, \(tree) length(tree$tip.label), integer(1))
+base_mast_candidates <- base_mast_candidates[base_mast_sizes == max(base_mast_sizes)]
+base_candidate_signatures <- base_candidate_signatures[base_mast_sizes == max(base_mast_sizes)]
+
+# Break equal-size ties using clade support
+#   Not relevant for this case
+base_candidate_support <- vapply(base_mast_candidates, \(tree) {
+  clades <- base_candidate_clades(tree)
+  if (length(clades) == 0L) return(0)
+  sum(vapply(clades, \(tips) {
+    sum(vapply(genus_trees, base_is_clade, logical(1), tips = tips))
+  }, numeric(1)))
+}, numeric(1))
+
+# Rank by clade support, then canonical topology
+base_candidate_order <- order(-base_candidate_support, base_candidate_signatures)
+base_agreement_tree <- base_mast_candidates[[base_candidate_order[1]]]
+
+# Excluded tips (variably positioned genera)
+base_excluded_tips <- sort(setdiff(all_tips, base_agreement_tree$tip.label))
+write_csv(tibble(tip = base_excluded_tips), file.path(data_dir, "base_consensus_excluded_tips.csv"))
+
+# Validate shared MAST
+base_consensus_inputs <- lapply(genus_trees, \(tree) {keep.tip(tree, base_agreement_tree$tip.label)})
+names(base_consensus_inputs) <- genus_trees_labels
+base_projected_topologies <- vapply(base_consensus_inputs, canonical_rooted_topology, character(1))
+if (length(unique(base_projected_topologies)) != 1L) {
+  stop("The selected maximum-agreement subtree is not shared by every input tree.")
+}
+base_consensus_tree <- ape::consensus(base_consensus_inputs, p = 1, check.labels = TRUE, rooted = TRUE)
+if (!identical(canonical_rooted_topology(base_consensus_tree), base_projected_topologies[[1]])) {
+  stop("The strict consensus differs from the selected maximum-agreement subtree.")
+}
+saveRDS(base_consensus_tree, file.path(data_dir, "base_consensus_tree_cladogram.rds"))
+ape::write.tree(base_consensus_tree, file.path(data_dir, "base_consensus_tree_cladogram.nwk"))
+message(
+  "Base consensus from ", length(base_consensus_inputs), " trees retains ",
+  length(base_agreement_tree$tip.label), " genera and excludes ", length(base_excluded_tips),
+  " unstable genera."
+)
+
+# The MAST identifies the maximum shared taxon subset, 
+# whereas the strict consensus verifies and represents the shared 
+# phylogenetic relationships within that subset.
+
+# Plot MAST
+mast_tree <- ggtree(base_agreement_tree) + 
+  geom_tiplab(size = 6, fontface = "italic") + xlim_tree(2) + theme_tree()
+ggsave(file.path(figures_dir, "mast.pdf"), mast_tree, width = 12, height = 16)
+
+# Maximum agreement subtree (manual) - original approach ----
+
+# Some variation is due to differences in branching order of the clade including 
+#   Mucor group A, Mucor group B, and Parasitella
+# Let's collapse it into a polytomy and see how many trees then... 
+#   This removes 4 unique trees (7 total unique after collapsing Mucor group A, Mucor group B, and Parasitella into a polytomy)
+target_clade <- c("Mucor group A", "Mucor group B", "Parasitella")
+genus_trees_poly <- lapply(genus_trees, collapse_clade_to_polytomy, target_tips = target_clade)
+tree_index_filtered_poly <- tree_index_filtered |> mutate(genus_tree = genus_trees_poly, genus_valid = !purrr::map_lgl(genus_tree, is.null))
+tree_index_filtered_poly <- tree_index_filtered_poly |> mutate(topology_id = purrr::map_chr(genus_tree, \(tr) {
+  if (is.null(tr)) {NA_character_} else {canonical_rooted_topology(tr)}}))
+topology_lookup <- tree_index_filtered_poly |> filter(!is.na(topology_id)) |> 
+  count(topology_id, name = "n_trees") |> arrange(desc(n_trees), topology_id) |>
+  mutate(
+    topology = paste0("T", sprintf("%02d", row_number())),
+    proportion = n_trees / sum(n_trees)
+  )
+tree_topology <- tree_index_filtered_poly |>
+  left_join(topology_lookup, by = "topology_id") |>
+  select(tree_id, tree_type, n_tips, genus_valid, topology, topology_id)
+#write_csv(tree_topology, file.path(data_dir, "topology_assignment_collapsed_Mucor-Parasitella.csv"))
+topology_summary <- tree_topology |> filter(!is.na(topology)) |> group_by(topology) |>
+  summarise(
+    n_trees = n(),
+    n_concat = sum(tree_type == "concat"),
+    n_astral = sum(tree_type == "astral"),
+    datasets = paste(paste(tree_id, tree_type, sep = "_"), collapse = ", "), .groups = "drop") |>
+  arrange(desc(n_trees), topology)
+#write.csv(topology_summary, file.path(data_dir, "topology_summary_collapsed_Mucor-Parasitella.csv"))
+representative <- tree_topology |> arrange(topology) |> group_by(topology) |> slice(1) |> ungroup()
+representative <- representative |> left_join(tree_index_filtered_poly |> select(tree_id, tree_type, genus_tree), by = c("tree_id", "tree_type"))
+representative <- representative |> left_join(topology_summary |> select(topology, datasets), by = c("topology"))
+unique_genus_trees <- representative$genus_tree
+class(unique_genus_trees) <- "multiPhylo"
+length(unique_genus_trees)
+plots <- list()
+for (i in seq_along(unique_genus_trees)) {
+  tree <- unique_genus_trees[[i]]
+  dataset_text <- paste(strwrap(representative$datasets[i], width = 70), collapse = "\n")
+  p <- ggtree(tree) + labs(title = representative$topology[i], subtitle = paste0("Datasets: ", dataset_text)) +
+    geom_tiplab(size = 4, fontface = "italic") + xlim_tree(3) + theme_tree() 
+  plots[[i]] <- p
+}
+combined_plot <- wrap_plots(plots, ncol = 3)
+ggsave(file.path(figures_dir, "unique_genus_trees_collapsed_Mucor-Parasitella.pdf"), combined_plot, width = 24, height = 24)
+
+# If I remove Radiomyces, how many unique genus trees are there then?
+#   Four! 
+genus_trees_poly_radio <- lapply(genus_trees_poly, ape::drop.tip, tip = "Radiomyces")
+tree_index_filtered_poly_radio <- tree_index_filtered_poly |> mutate(genus_tree = genus_trees_poly_radio, genus_valid = !purrr::map_lgl(genus_tree, is.null))
+tree_index_filtered_poly_radio <- tree_index_filtered_poly_radio |> mutate(topology_id = purrr::map_chr(genus_tree, \(tr) {
+  if (is.null(tr)) {NA_character_} else {canonical_rooted_topology(tr)}}))
+topology_lookup <- tree_index_filtered_poly_radio |> filter(!is.na(topology_id)) |> 
+  count(topology_id, name = "n_trees") |> arrange(desc(n_trees), topology_id) |>
+  mutate(
+    topology = paste0("T", sprintf("%02d", row_number())),
+    proportion = n_trees / sum(n_trees)
+  )
+tree_topology <- tree_index_filtered_poly_radio |>
+  left_join(topology_lookup, by = "topology_id") |>
+  select(tree_id, tree_type, n_tips, genus_valid, topology, topology_id)
+#write_csv(tree_topology, file.path(data_dir, "topology_assignment_collapsed_Mucor-Parasitella_removed_Radiomyces.csv"))
+topology_summary <- tree_topology |> filter(!is.na(topology)) |> group_by(topology) |>
+  summarise(
+    n_trees = n(),
+    n_concat = sum(tree_type == "concat"),
+    n_astral = sum(tree_type == "astral"),
+    datasets = paste(paste(tree_id, tree_type, sep = "_"), collapse = ", "), .groups = "drop") |>
+  arrange(desc(n_trees), topology)
+#write.csv(topology_summary, file.path(data_dir, "topology_summary_collapsed_Mucor-Parasitella_removed_Radiomyces.csv"))
+representative <- tree_topology |> arrange(topology) |> group_by(topology) |> slice(1) |> ungroup()
+representative <- representative |> left_join(tree_index_filtered_poly_radio |> select(tree_id, tree_type, genus_tree), by = c("tree_id", "tree_type"))
+representative <- representative |> left_join(topology_summary |> select(topology, datasets), by = c("topology"))
+unique_genus_trees <- representative$genus_tree
+class(unique_genus_trees) <- "multiPhylo"
+length(unique_genus_trees)
+plots <- list()
+for (i in seq_along(unique_genus_trees)) {
+  tree <- unique_genus_trees[[i]]
+  dataset_text <- paste(strwrap(representative$datasets[i], width = 70), collapse = "\n")
+  p <- ggtree(tree) + labs(title = representative$topology[i], subtitle = paste0("Datasets: ", dataset_text)) +
+    geom_tiplab(size = 4, fontface = "italic") + xlim_tree(3) + theme_tree() 
+  plots[[i]] <- p
+}
+combined_plot <- wrap_plots(plots, ncol = 2)
+ggsave(file.path(figures_dir, "unique_genus_trees_collapsed_Mucor-Parasitella_removed_Radiomyces.pdf"), combined_plot, width = 24, height = 24)
+
+# And how about Mycotypha? 
+#   No change, still 4 unique genus-level trees 
+genus_trees_poly_radio_myco <- lapply(genus_trees_poly_radio, ape::drop.tip, tip = "Mycotypha")
+tree_index_filtered_poly_radio_myco <- tree_index_filtered_poly_radio |> mutate(genus_tree = genus_trees_poly_radio_myco, genus_valid = !purrr::map_lgl(genus_tree, is.null))
+tree_index_filtered_poly_radio_myco <- tree_index_filtered_poly_radio_myco |> mutate(topology_id = purrr::map_chr(genus_tree, \(tr) {
+  if (is.null(tr)) {NA_character_} else {canonical_rooted_topology(tr)}}))
+topology_lookup <- tree_index_filtered_poly_radio_myco |> filter(!is.na(topology_id)) |> 
+  count(topology_id, name = "n_trees") |> arrange(desc(n_trees), topology_id) |>
+  mutate(
+    topology = paste0("T", sprintf("%02d", row_number())),
+    proportion = n_trees / sum(n_trees)
+  )
+tree_topology <- tree_index_filtered_poly_radio_myco |>
+  left_join(topology_lookup, by = "topology_id") |>
+  select(tree_id, tree_type, n_tips, genus_valid, topology, topology_id)
+#write_csv(tree_topology, file.path(data_dir, "topology_assignment_collapsed_Mucor-Parasitella_removed_Radiomyces_Mycotypha.csv"))
+topology_summary <- tree_topology |> filter(!is.na(topology)) |> group_by(topology) |>
+  summarise(
+    n_trees = n(),
+    n_concat = sum(tree_type == "concat"),
+    n_astral = sum(tree_type == "astral"),
+    datasets = paste(paste(tree_id, tree_type, sep = "_"), collapse = ", "), .groups = "drop") |>
+  arrange(desc(n_trees), topology)
+#write.csv(topology_summary, file.path(data_dir, "topology_summary_collapsed_Mucor-Parasitella_removed_Radiomyces_Mycotypha.csv"))
+representative <- tree_topology |> arrange(topology) |> group_by(topology) |> slice(1) |> ungroup()
+representative <- representative |> left_join(tree_index_filtered_poly_radio_myco |> select(tree_id, tree_type, genus_tree), by = c("tree_id", "tree_type"))
+representative <- representative |> left_join(topology_summary |> select(topology, datasets), by = c("topology"))
+unique_genus_trees <- representative$genus_tree
+class(unique_genus_trees) <- "multiPhylo"
+length(unique_genus_trees)
+plots <- list()
+for (i in seq_along(unique_genus_trees)) {
+  tree <- unique_genus_trees[[i]]
+  dataset_text <- paste(strwrap(representative$datasets[i], width = 70), collapse = "\n")
+  p <- ggtree(tree) + labs(title = representative$topology[i], subtitle = paste0("Datasets: ", dataset_text)) +
+    geom_tiplab(size = 4, fontface = "italic") + xlim_tree(3) + theme_tree() 
+  plots[[i]] <- p
+}
+combined_plot <- wrap_plots(plots, ncol = 2)
+ggsave(file.path(figures_dir, "unique_genus_trees_collapsed_Mucor-Parasitella_removed_Radiomyces_Mycotypha.pdf"), combined_plot, width = 24, height = 24)
+
+# How about certain variable Mucoraceae taxa?
+#   2 unique genus-level trees
+mucoraceae_genus_tips <- c("Benjaminiella", "Cokeromyces", "Mycotypha", "Mucor group D")
+genus_trees_poly_radio_myco_muco <- lapply(genus_trees_poly_radio_myco, ape::drop.tip, tip = mucoraceae_genus_tips)
+tree_index_filtered_poly_radio_myco_muco <- tree_index_filtered_poly_radio_myco |> mutate(genus_tree = genus_trees_poly_radio_myco_muco, genus_valid = !purrr::map_lgl(genus_tree, is.null))
+tree_index_filtered_poly_radio_myco_muco <- tree_index_filtered_poly_radio_myco_muco |> mutate(topology_id = purrr::map_chr(genus_tree, \(tr) {
+  if (is.null(tr)) {NA_character_} else {canonical_rooted_topology(tr)}}))
+topology_lookup <- tree_index_filtered_poly_radio_myco_muco |> filter(!is.na(topology_id)) |> 
+  count(topology_id, name = "n_trees") |> arrange(desc(n_trees), topology_id) |>
+  mutate(
+    topology = paste0("T", sprintf("%02d", row_number())),
+    proportion = n_trees / sum(n_trees)
+  )
+tree_topology <- tree_index_filtered_poly_radio_myco_muco |>
+  left_join(topology_lookup, by = "topology_id") |>
+  select(tree_id, tree_type, n_tips, genus_valid, topology, topology_id)
+#write_csv(tree_topology, file.path(data_dir, "topology_assignment_collapsed_Mucor-Parasitella_removed_Radiomyces_sub-Mucoraceae.csv"))
+topology_summary <- tree_topology |> filter(!is.na(topology)) |> group_by(topology) |>
+  summarise(
+    n_trees = n(),
+    n_concat = sum(tree_type == "concat"),
+    n_astral = sum(tree_type == "astral"),
+    datasets = paste(paste(tree_id, tree_type, sep = "_"), collapse = ", "), .groups = "drop") |>
+  arrange(desc(n_trees), topology)
+#write.csv(topology_summary, file.path(data_dir, "topology_summary_collapsed_Mucor-Parasitella_removed_Radiomyces_sub-Mucoraceae.csv"))
+representative <- tree_topology |> arrange(topology) |> group_by(topology) |> slice(1) |> ungroup()
+representative <- representative |> left_join(tree_index_filtered_poly_radio_myco_muco |> select(tree_id, tree_type, genus_tree), by = c("tree_id", "tree_type"))
+representative <- representative |> left_join(topology_summary |> select(topology, datasets), by = c("topology"))
+unique_genus_trees <- representative$genus_tree
+class(unique_genus_trees) <- "multiPhylo"
+length(unique_genus_trees)
+plots <- list()
+for (i in seq_along(unique_genus_trees)) {
+  tree <- unique_genus_trees[[i]]
+  dataset_text <- paste(strwrap(representative$datasets[i], width = 70), collapse = "\n")
+  p <- ggtree(tree) + labs(title = representative$topology[i], subtitle = paste0("Datasets: ", dataset_text)) +
+    geom_tiplab(size = 4, fontface = "italic") + xlim_tree(3) + theme_tree() 
+  plots[[i]] <- p
+}
+combined_plot <- wrap_plots(plots, ncol = 2)
+ggsave(file.path(figures_dir, "unique_genus_trees_collapsed_Mucor-Parasitella_removed_Radiomyces_subset-Mucoraceae1.pdf"), combined_plot, width = 24, height = 24)
+
+# How about some more Mucoraceae?
+#   1 unique genus-level tree
+mucoraceae_genus_tips <- c("Benjaminiella", "Cokeromyces", "Mycotypha", "Mucor group D", "Choanephora", "Blakeslea", "Gilbertella")
+genus_trees_poly_radio_myco_muco <- lapply(genus_trees_poly_radio_myco, ape::drop.tip, tip = mucoraceae_genus_tips)
+tree_index_filtered_poly_radio_myco_muco <- tree_index_filtered_poly_radio_myco |> mutate(genus_tree = genus_trees_poly_radio_myco_muco, genus_valid = !purrr::map_lgl(genus_tree, is.null))
+tree_index_filtered_poly_radio_myco_muco <- tree_index_filtered_poly_radio_myco_muco |> mutate(topology_id = purrr::map_chr(genus_tree, \(tr) {
+  if (is.null(tr)) {NA_character_} else {canonical_rooted_topology(tr)}}))
+topology_lookup <- tree_index_filtered_poly_radio_myco_muco |> filter(!is.na(topology_id)) |> 
+  count(topology_id, name = "n_trees") |> arrange(desc(n_trees), topology_id) |>
+  mutate(
+    topology = paste0("T", sprintf("%02d", row_number())),
+    proportion = n_trees / sum(n_trees)
+  )
+tree_topology <- tree_index_filtered_poly_radio_myco_muco |>
+  left_join(topology_lookup, by = "topology_id") |>
+  select(tree_id, tree_type, n_tips, genus_valid, topology, topology_id)
+#write_csv(tree_topology, file.path(data_dir, "topology_assignment_collapsed_Mucor-Parasitella_removed_Radiomyces_sub-Mucoraceae.csv"))
+topology_summary <- tree_topology |> filter(!is.na(topology)) |> group_by(topology) |>
+  summarise(
+    n_trees = n(),
+    n_concat = sum(tree_type == "concat"),
+    n_astral = sum(tree_type == "astral"),
+    datasets = paste(paste(tree_id, tree_type, sep = "_"), collapse = ", "), .groups = "drop") |>
+  arrange(desc(n_trees), topology)
+#write.csv(topology_summary, file.path(data_dir, "topology_summary_collapsed_Mucor-Parasitella_removed_Radiomyces_sub-Mucoraceae.csv"))
+representative <- tree_topology |> arrange(topology) |> group_by(topology) |> slice(1) |> ungroup()
+representative <- representative |> left_join(tree_index_filtered_poly_radio_myco_muco |> select(tree_id, tree_type, genus_tree), by = c("tree_id", "tree_type"))
+representative <- representative |> left_join(topology_summary |> select(topology, datasets), by = c("topology"))
+unique_genus_trees <- representative$genus_tree
+class(unique_genus_trees) <- "multiPhylo"
+length(unique_genus_trees)
+plots <- list()
+for (i in seq_along(unique_genus_trees)) {
+  tree <- unique_genus_trees[[i]]
+  dataset_text <- paste(strwrap(representative$datasets[i], width = 70), collapse = "\n")
+  p <- ggtree(tree) + labs(title = representative$topology[i], subtitle = paste0("Datasets: ", dataset_text)) +
+    geom_tiplab(size = 4, fontface = "italic") + xlim_tree(3) + theme_tree() 
+  plots[[i]] <- p
+}
+combined_plot <- wrap_plots(plots, ncol = 2)
+ggsave(file.path(figures_dir, "unique_genus_trees_collapsed_Mucor-Parasitella_removed_Radiomyces_subset-Mucoraceae2.pdf"), combined_plot, width = 24, height = 24)
+
+# Mucoraceae taxa: "Benjaminiella", "Cokeromyces", "Mycotypha", "Mucor group D", "Choanephora", "Blakeslea", "Gilbertella"
+#   Concat vs ASTRAL - consensus in concat, three alternative topologies in ASTRAL
+
+# Remove variable Mucoraceae and keep Radiomyces to see Radiomyces variation
+#   Radiomyces as sister to Aphophysomyces, Saksenaea, Spinellus, and Phycomyces: all ClipKIT except for trimal−33_astral
+#   Radiomyces as sister to Mucoraceae, Rhizopodaceae, etc.: all TrimAl except for clipkit−98_astral
+mucoraceae_genus_tips <- c("Helicostylum", "Mucor group E", "Thamnidium", "Pilaira", "Mucor group F", "Mucor group G",
+                            "Parasitella", "Mucor group B", "Mucor group A", "Actinomucor", "Mucor group C", "Choanephora",
+                            "Blakeslea", "Gilbertella", "Benjaminiella", "Cokeromyces", "Mycotypha", "Mucor group D")
+genus_trees_muco <- lapply(genus_trees, ape::drop.tip, tip = mucoraceae_genus_tips)
+tree_index_muco <- tree_index_filtered |> mutate(genus_tree = genus_trees_muco, genus_valid = !purrr::map_lgl(genus_tree, is.null))
+tree_index_muco <- tree_index_muco |> mutate(topology_id = purrr::map_chr(genus_tree, \(tr) {
+  if (is.null(tr)) {NA_character_} else {canonical_rooted_topology(tr)}}))
+topology_lookup <- tree_index_muco |> filter(!is.na(topology_id)) |> 
+  count(topology_id, name = "n_trees") |> arrange(desc(n_trees), topology_id) |>
+  mutate(
+    topology = paste0("T", sprintf("%02d", row_number())),
+    proportion = n_trees / sum(n_trees)
+  )
+tree_topology <- tree_index_muco |>
+  left_join(topology_lookup, by = "topology_id") |>
+  select(tree_id, tree_type, n_tips, genus_valid, topology, topology_id)
+#write_csv(tree_topology, file.path(data_dir, "topology_assignment_removed_Mucoraceae.csv"))
+topology_summary <- tree_topology |> filter(!is.na(topology)) |> group_by(topology) |>
+  summarise(
+    n_trees = n(),
+    n_concat = sum(tree_type == "concat"),
+    n_astral = sum(tree_type == "astral"),
+    datasets = paste(paste(tree_id, tree_type, sep = "_"), collapse = ", "), .groups = "drop") |>
+  arrange(desc(n_trees), topology)
+#write.csv(topology_summary, file.path(data_dir, "topology_summary_removed_Mucoraceae.csv"))
+representative <- tree_topology |> arrange(topology) |> group_by(topology) |> slice(1) |> ungroup()
+representative <- representative |> left_join(tree_index_muco |> select(tree_id, tree_type, genus_tree), by = c("tree_id", "tree_type"))
+representative <- representative |> left_join(topology_summary |> select(topology, datasets), by = c("topology"))
+unique_genus_trees <- representative$genus_tree
+class(unique_genus_trees) <- "multiPhylo"
+length(unique_genus_trees)
+plots <- list()
+for (i in seq_along(unique_genus_trees)) {
+  tree <- unique_genus_trees[[i]]
+  dataset_text <- paste(strwrap(representative$datasets[i], width = 70), collapse = "\n")
+  p <- ggtree(tree) + labs(title = representative$topology[i], subtitle = paste0("Datasets: ", dataset_text)) +
+    geom_tiplab(size = 4, fontface = "italic") + xlim_tree(3) + theme_tree() 
+  plots[[i]] <- p
+}
+combined_plot <- wrap_plots(plots, ncol = 2)
+ggsave(file.path(figures_dir, "unique_genus_trees_removed_Mucoraceae.pdf"), combined_plot, width = 24, height = 24)
+
+
+############################ CONSENSUS TREES ###################################
+
+# Build with all genus trees, not just filtered ones
+collapsed_results <- lapply(tree_index$tree, collapse_tree_by_genus, tip_genus = tip_genus_lookup)
+genus_trees <- lapply(collapsed_results, `[[`, "tree")
+
+# Build the strict consensus from all genus trees (p = 1)
+strict_consensus_tree <- ape::consensus(genus_trees, p = 1, check.labels = TRUE, rooted = TRUE)
+if (!setequal(strict_consensus_tree$tip.label, all_tips)) {
+  stop("The strict consensus does not retain the complete genus tip set.")
+}
+saveRDS(strict_consensus_tree, file.path(data_dir, "strict_consensus_genus_tree.rds"))
+ape::write.tree(strict_consensus_tree, file.path(data_dir, "strict_consensus_genus_tree.nwk"))
+strict_consensus_plot <- ggtree(strict_consensus_tree) +
+  geom_tiplab(size = 6, fontface = "italic") + xlim_tree(20) + theme_tree()
+ggsave(file.path(figures_dir, "strict_consensus_genus_tree.pdf"), strict_consensus_plot, width = 12, height = 16)
+
+# Build the majority consensus from all genus trees (p = 0.5)
+majority_consensus_tree <- ape::consensus(genus_trees, p = 0.5, check.labels = TRUE, rooted = TRUE)
+if (!setequal(majority_consensus_tree$tip.label, all_tips)) {
+  stop("The majority consensus does not retain the complete genus tip set.")
+}
+saveRDS(majority_consensus_tree, file.path(data_dir, "majority_consensus_genus_tree.rds"))
+ape::write.tree(majority_consensus_tree, file.path(data_dir, "majority_consensus_genus_tree.nwk"))
+majority_consensus_plot <- ggtree(majority_consensus_tree) +
+  geom_tiplab(size = 6, fontface = "italic") + xlim_tree(20) + theme_tree()
+ggsave(file.path(figures_dir, "majority_consensus_genus_tree.pdf"), majority_consensus_plot, width = 12, height = 16)
+
+# Color and label majority consensus tree as in Figure 1 of Stiller et al. (2024) 
+
+# Base plot
+majority_consensus_plot_colored <- ggtree(majority_consensus_tree, color = "grey30", linewidth = 1.5)
+#ggsave(file.path(figures_dir, "majority_consensus_genus_tree_colored_base.pdf"), majority_consensus_plot_colored, width = 12, height = 16)
+
+# Get genus and family information
+majority_family_lookup <- samples |> select(genus = Tax_Genus, family = Tax_Family) |>
+  filter(!is.na(genus), !is.na(family)) |> distinct()
+ambiguous_families <- majority_family_lookup |> count(genus) |> filter(n > 1L) |> pull(genus)
+if (length(ambiguous_families) > 0L) {
+  stop(
+    "Genera map to multiple taxonomic families: ",
+    paste(ambiguous_families, collapse = ", ")
+  )
+}
+missing_families <- setdiff(majority_consensus_tree$tip.label, majority_family_lookup$genus)
+if (length(missing_families) > 0L) {
+  stop(
+    "No taxonomic family is available for genera: ",
+    paste(missing_families, collapse = ", ")
+  )
+}
+majority_family_lookup <- majority_family_lookup |> filter(genus %in% majority_consensus_tree$tip.label)
+#   Split tibble into list of named character vectors
+majority_family_groups <- split(majority_family_lookup$genus, majority_family_lookup$family)
+#   Get tip coordinates from plot
+family_tip_coordinates <- majority_consensus_plot_colored$data |> filter(isTip) |> transmute(genus = label, x, y)
+family_plot_order <- family_tip_coordinates |>
+  inner_join(majority_family_lookup, by = "genus") |>
+  group_by(family) |>
+  summarise(y = mean(y), .groups = "drop") |>
+  arrange(desc(y)) |>
+  pull(family)
+
+# Palette information
+#   ColorBrewer's colorblind-safe Paired palette has 12 colors; reuse them in tree order.
+paired_colors <- RColorBrewer::brewer.pal(12, "Paired")
+if (length(family_plot_order) > length(paired_colors)) {
+  message("Reusing ColorBrewer Paired colors for ", length(family_plot_order), " families.")
+}
+majority_family_colors <- setNames(rep(paired_colors, length.out = length(family_plot_order)), family_plot_order)
+#   Convert hex to RGB (normalizing to 0 -> 1)
+family_rgb <- grDevices::col2rgb(majority_family_colors) / 255
+#   Convert standard RGB to linear RGB...
+family_rgb_linear <- ifelse(family_rgb <= 0.04045, family_rgb / 12.92, ((family_rgb + 0.055) / 1.055) ^ 2.4)
+#   Calculate relative luminance... 
+family_luminance <- colSums(family_rgb_linear * c(0.2126, 0.7152, 0.0722))
+
+# Construct dataframe for family labelling information
+family_label_data <- purrr::imap_dfr(majority_family_groups, \(genera, family) {
+  family_tips <- family_tip_coordinates |> filter(genus %in% genera)
+  family_node <- if (length(genera) == 1L) {
+    match(genera, majority_consensus_tree$tip.label)
+  } else {
+    ape::getMRCA(majority_consensus_tree, genera)
+  }
+  family_descendants <- if (length(genera) == 1L) {
+    genera
+  } else {
+    ape::extract.clade(majority_consensus_tree, node = family_node)$tip.label
+  }
+  if (!setequal(family_descendants, genera)) {
+    stop("Taxonomic family is not monophyletic in the majority consensus: ", family)
+  }
+  if (nrow(family_tips) != length(genera)) {
+    stop("Could not locate all genus tips for taxonomic family: ", family)
+  }
+  #   TRUE or FALSE for vertical label
+  vertical_label <- length(genera) >= 3L
+  panel_xmin <- max(family_tip_coordinates$x) + 6
+  panel_xmax <- if (vertical_label) panel_xmin + 1.4 else panel_xmin + 7
+  #   Band: translucent background behind the genus names.
+  #   Panel: solid-colored box containing the family name.
+  #   The band extends all the way behind the panel, which is why band_xmax = panel_xmax
+  tibble(
+    family = family,
+    family_node = family_node,
+    ymin = min(family_tips$y) - 0.45,
+    ymax = max(family_tips$y) + 0.45,
+    label_y = mean(family_tips$y),
+    band_xmin = max(family_tip_coordinates$x) + 0.1,
+    band_xmax = panel_xmax,
+    panel_xmin = panel_xmin,
+    panel_xmax = panel_xmax,
+    panel_fill = majority_family_colors[family],
+    label_color = if (family_luminance[family] > 0.18) "family_text_dark" else "family_text_light",
+    label_angle = if (vertical_label) 90 else 0
+  )
+})
+
+# Color each family's stem, its vertical connector, and its descendants.
+family_nodes <- purrr::map2_dfr(family_label_data$family, family_label_data$family_node, \(family, node) {
+  tibble(
+    node = unique(c(node, phangorn::Descendants(majority_consensus_tree, node, type = "all"))),
+    family = family
+  )
+})
+family_branch_data <- majority_consensus_plot_colored$data |>
+  select(node, parent, x, y) |> inner_join(family_nodes, by = "node") |>
+  left_join(
+    majority_consensus_plot_colored$data |> transmute(parent = node, parent_x = x, parent_y = y),
+    by = "parent"
+  )
+
+# Final plot
+#   Change alpha of first geom_rect to darken or lighten colored boxes around genera
+majority_consensus_plot_colored <- majority_consensus_plot_colored +
+  geom_segment(data = family_branch_data,
+    aes(x = parent_x, xend = x, y = y, yend = y, color = family),
+    inherit.aes = FALSE, linewidth = 1.6, lineend = "round") +
+  geom_segment(
+    data = family_branch_data,
+    aes(x = parent_x, xend = parent_x, y = parent_y, yend = y, color = family),
+    inherit.aes = FALSE, linewidth = 1.6, lineend = "round") +
+  geom_rect(data = family_label_data,
+    aes(xmin = band_xmin, xmax = band_xmax, ymin = ymin, ymax = ymax, fill = majority_family_colors[family]),
+    inherit.aes = FALSE, alpha = 0.15, color = NA) +
+  geom_tiplab(size = 10, fontface = "italic", color = "grey20", align = TRUE,
+    linetype = "blank", linesize = 0, offset = 0.1) +
+  geom_rect(data = family_label_data, aes(xmin = panel_xmin, xmax = panel_xmax, ymin = ymin, ymax = ymax, fill = panel_fill),
+    inherit.aes = FALSE, color = NA) +
+  geom_text(data = family_label_data, aes(x = (panel_xmin + panel_xmax) / 2, y = label_y, label = family, angle = label_angle, color = label_color),
+    inherit.aes = FALSE, fontface = "bold.italic", size = 6) +
+  scale_color_manual(values = c(majority_family_colors, family_text_dark = "black", family_text_light = "white"), guide = "none") +
+  scale_fill_identity(guide = "none") + xlim_tree(20) + theme_tree()
+ggsave(file.path(figures_dir, "majority_consensus_genus_tree_colored.pdf"), majority_consensus_plot_colored, width = 18, height = 24, dpi = 300)

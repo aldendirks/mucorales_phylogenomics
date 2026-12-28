@@ -15,7 +15,6 @@ library(tidyverse)
 
 ################################# CONFIG #######################################
 
-getwd()
 trim_options <- c("clipkit", "clipkit2", "trimal")
 threshold_options <- c("33", "75", "90", "95", "98", "99", "100")
 dataset_df <- expand.grid(trim_options, threshold_options)
