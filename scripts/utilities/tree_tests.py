@@ -358,7 +358,7 @@ def prepare(args: argparse.Namespace) -> None:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]), delimiter="\t", lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
-    print(f"Prepared {len(rows)} loci; submit with: sbatch --array=1-{len(rows)}%10 tree_tests.sh run")
+    print(f"Prepared {len(rows)} loci for {args.trim}; submit an array with --array=1-{len(rows)}%10")
     print(f"Manifest: {manifest_path}")
 
 

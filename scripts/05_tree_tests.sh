@@ -5,11 +5,12 @@
 # So a p-value < 0.05 allows you to *reject* a tree but multiple trees > 0.05 does not prove that any one tree is correct or the best.
 
 # Script runs in three steps: 
-#   Prepare inputs: tree_tests.sh prepare
-#   Run one locus per SLURM array task: sbatch --array=1-N tree_tests.sh run
-#   Summarize results: tree_tests.sh summarize
+#   Prepare inputs: bash 05_tree_tests.sh prepare TRIM
+#   Run one locus per SLURM array task: sbatch --array=1-N%10 05_tree_tests.sh run TRIM
+#   Summarize results: bash 05_tree_tests.sh summarize TRIM
 
-# Replace N with the task count printed by "prepare".
+# Run from scripts/utilities, replace TRIM with clipkit, clipkit2, or trimal,
+# and replace N with the task count printed by "prepare".
 
 #SBATCH --job-name=tree-test
 #SBATCH --cpus-per-task=4
@@ -20,6 +21,30 @@
 
 set -euo pipefail
 
+usage() {
+    cat <<'EOF'
+Run from scripts/utilities:
+  bash 05_tree_tests.sh prepare TRIM
+  sbatch --array=1-N%10 05_tree_tests.sh run TRIM
+  bash 05_tree_tests.sh summarize TRIM
+
+TRIM is clipkit, clipkit2, or trimal. Replace N with the prepared task count.
+EOF
+}
+
+mode="${1:-run}"
+case "$mode" in
+    -h|--help|help) usage; exit 0 ;;
+    prepare|run|summarize) ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+trim="${2:-}"
+case "$trim" in
+    clipkit|clipkit2|trimal) ;;
+    *) echo "Specify a trimming method: clipkit, clipkit2, or trimal." >&2; usage >&2; exit 2 ;;
+esac
+
 # Activate conda environment
 eval "$(conda shell.bash hook)"
 conda activate iqtree3_env # version 3.0.1
@@ -29,30 +54,16 @@ project_dir="/scr1/users/dirksa/projects/mucorales"
 data_dir="$project_dir/data"
 phylo_dir="$project_dir/phylo"
 
-tree_tests_dir="$phylo_dir/tree_tests"
+tree_tests_dir="$phylo_dir/tree_tests/$trim"
+mkdir -p "$tree_tests_dir"
 manifest="$tree_tests_dir/manifest.tsv"
-
-trim="clipkit"
-cutoff="33"
 
 aln_dir="$phylo_dir/alignments/aln_$trim"
 mapping_file="$phylo_dir/tree_tests/aln_to_tree_map.txt"
-model_file="$phylo_dir/concat/$trim-$cutoff/concat.best_model.nex"
+model_file="$phylo_dir/concat/$trim-33/concat.best_model.nex"
 
-tree_pattern="$(echo $data_dir/tree_tests/T*.nwk)"
+tree_pattern="$data_dir/tree_tests/T*.nwk"
 
-usage() {
-    cat <<'EOF'
-Usage:
-  tree_tests.sh prepare
-  sbatch --array=1-N tree_tests.sh run
-  tree_tests.sh summarize
-EOF
-}
-
-# Set the variable mode to the first command-line argument ($1), or use "run" if no argument was provided or the argument is empty.
-#   :- in parameter expansion means "use the default value if the variable is unset or empty"
-mode="${1:-run}"
 case "$mode" in
     prepare)
         python3 tree_tests.py prepare \
@@ -64,8 +75,6 @@ case "$mode" in
             --trim "$trim"
         ;;
     run)
-        # : is a built-in command that does nothing and returns a successful exit status (0)
-        # ${VARIABLE:?error message} is bash parameter expansion with an error condition
         : "${SLURM_ARRAY_TASK_ID:?Run this mode as a SLURM array task (set SLURM_ARRAY_TASK_ID).}"
         python3 tree_tests.py run \
             --manifest "$manifest" \
@@ -77,12 +86,5 @@ case "$mode" in
         python3 tree_tests.py summarize \
             --manifest "$manifest" \
             --alpha "${ALPHA:-0.05}"
-        ;;
-    -h|--help|help)
-        usage
-        ;;
-    *)
-        usage >&2
-        exit 2
         ;;
 esac
